@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -53,6 +54,8 @@ public class MainActivity extends Activity {
     private volatile boolean scanning = false;
     private volatile boolean stopRequested = false;
 
+    private String expandedDns = null;
+
     private final int timeout = 2000;
 
     private static final int GREEN = 0xFF4CAF50;
@@ -72,27 +75,36 @@ public class MainActivity extends Activity {
         long udp = -1;
         long tcp = -1;
 
-        // -1 = آزمایش نشده
-        //  0 = ناموفق
-        //  1 = موفق
-
         int api = -1;
         int tme = -1;
         int telegram = -1;
 
-        boolean isActive() {
-            return udp >= 0 || tcp >= 0;
+        boolean udpOk() {
+            return udp >= 0;
         }
 
-        long bestPing() {
+        boolean tcpOk() {
+            return tcp >= 0;
+        }
 
-            if (udp >= 0 && tcp >= 0) {
-                return Math.min(udp, tcp);
+        boolean isBothActive() {
+            return udpOk() && tcpOk();
+        }
+
+        boolean isActive() {
+            return udpOk() || tcpOk();
+        }
+
+        long averagePing() {
+            if (isBothActive()) {
+                return (udp + tcp) / 2;
             }
+            return Long.MAX_VALUE;
+        }
 
-            if (udp >= 0) return udp;
-            if (tcp >= 0) return tcp;
-
+        long singlePing() {
+            if (udpOk() && !tcpOk()) return udp;
+            if (tcpOk() && !udpOk()) return tcp;
             return Long.MAX_VALUE;
         }
     }
@@ -114,20 +126,13 @@ public class MainActivity extends Activity {
 
         if (preferences.contains("dns_list")) {
 
-            String saved = preferences.getString(
-                    "dns_list",
-                    ""
-            );
+            String saved = preferences.getString("dns_list", "");
 
             if (saved != null && !saved.isEmpty()) {
-
                 String[] items = saved.split("\n");
 
                 for (String item : items) {
-
-                    if (isValidIp(item)
-                            && !dnsList.contains(item)) {
-
+                    if (isValidIp(item) && !dnsList.contains(item)) {
                         dnsList.add(item);
                     }
                 }
@@ -176,8 +181,7 @@ public class MainActivity extends Activity {
 
         StringBuilder saved = new StringBuilder();
 
-        for (Map.Entry<String, DnsResult> entry
-                : results.entrySet()) {
+        for (Map.Entry<String, DnsResult> entry : results.entrySet()) {
 
             DnsResult r = entry.getValue();
 
@@ -197,10 +201,7 @@ public class MainActivity extends Activity {
 
     private void loadResults() {
 
-        String saved = preferences.getString(
-                "last_results",
-                ""
-        );
+        String saved = preferences.getString("last_results", "");
 
         if (saved == null || saved.isEmpty()) return;
 
@@ -219,9 +220,7 @@ public class MainActivity extends Activity {
                 r.udp = Long.parseLong(parts[1]);
                 r.tcp = Long.parseLong(parts[2]);
 
-                // سازگاری با نتایج نسخه قبلی
                 if (parts.length >= 6) {
-
                     r.api = Integer.parseInt(parts[3]);
                     r.tme = Integer.parseInt(parts[4]);
                     r.telegram = Integer.parseInt(parts[5]);
@@ -302,7 +301,6 @@ public class MainActivity extends Activity {
         scanButton.setOnClickListener(v -> startScan());
 
         stopButton.setOnClickListener(v -> {
-
             stopRequested = true;
             statusText.setText("درخواست توقف ارسال شد...");
         });
@@ -320,6 +318,8 @@ public class MainActivity extends Activity {
 
             DnsResult r = results.get(dns);
 
+            boolean expanded = dns.equals(expandedDns);
+
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(12, 12, 12, 12);
@@ -327,7 +327,6 @@ public class MainActivity extends Activity {
             GradientDrawable background = new GradientDrawable();
             background.setColor(0xFF202020);
             background.setCornerRadius(18);
-
             card.setBackground(background);
 
             LinearLayout.LayoutParams cardParams =
@@ -340,8 +339,6 @@ public class MainActivity extends Activity {
 
             dnsContainer.addView(card, cardParams);
 
-            // ردیف آدرس و دکمه‌ها
-
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
@@ -349,13 +346,9 @@ public class MainActivity extends Activity {
             TextView address = new TextView(this);
             address.setText(dns);
             address.setTextSize(17);
-            address.setTextColor(WHITE);
-
-            if (r != null) {
-                address.setTextColor(
-                        r.isActive() ? GREEN : RED
-                );
-            }
+            address.setTextColor(
+                    r == null ? WHITE : (r.isActive() ? GREEN : RED)
+            );
 
             header.addView(
                     address,
@@ -375,85 +368,97 @@ public class MainActivity extends Activity {
             Button deleteButton = new Button(this);
             deleteButton.setText("حذف");
             deleteButton.setTextSize(10);
-            deleteButton.setOnClickListener(
-                    v -> confirmDelete(dns)
-            );
+            deleteButton.setOnClickListener(v -> confirmDelete(dns));
             header.addView(deleteButton);
 
             card.addView(header);
 
-            addDivider(card);
+            TextView hint = new TextView(this);
+            hint.setText(expanded
+                    ? "برای بستن جزئیات لمس کن ▲"
+                    : "برای نمایش جزئیات لمس کن ▼");
+            hint.setTextColor(GRAY);
+            hint.setTextSize(11);
+            hint.setPadding(0, 8, 0, 2);
+            card.addView(hint);
 
-            // وضعیت DNS
+            View.OnClickListener toggle = v -> {
+                if (dns.equals(expandedDns)) {
+                    expandedDns = null;
+                } else {
+                    expandedDns = dns;
+                }
+                updateInterface();
+            };
 
-            if (r == null) {
+            address.setOnClickListener(toggle);
+            hint.setOnClickListener(toggle);
+            card.setOnClickListener(toggle);
 
-                addInfoLine(
-                        card,
-                        "هنوز آزمایش نشده است",
-                        GRAY
-                );
-
-            } else {
-
-                addInfoLine(
-                        card,
-                        "وضعیت DNS: " +
-                                (r.isActive()
-                                        ? "پاسخ‌گو"
-                                        : "بدون پاسخ"),
-                        r.isActive() ? GREEN : RED
-                );
-
-                addProtocolLine(card, "UDP", r.udp);
-                addProtocolLine(card, "TCP", r.tcp);
+            if (expanded) {
 
                 addDivider(card);
 
-                // تست دامنه‌های تلگرام
+                if (r == null) {
 
-                TextView telegramTitle = new TextView(this);
-                telegramTitle.setText("بررسی دامنه‌های تلگرام");
-                telegramTitle.setTextColor(YELLOW);
-                telegramTitle.setTextSize(14);
-                telegramTitle.setPadding(0, 8, 0, 8);
+                    addInfoLine(
+                            card,
+                            "هنوز آزمایش نشده است",
+                            GRAY
+                    );
 
-                card.addView(telegramTitle);
+                } else {
 
-                addDomainLine(
-                        card,
-                        "api.telegram.org",
-                        r.api
-                );
+                    addInfoLine(
+                            card,
+                            "وضعیت DNS: " +
+                                    (r.isActive()
+                                            ? "پاسخ‌گو"
+                                            : "بدون پاسخ"),
+                            r.isActive() ? GREEN : RED
+                    );
 
-                addDomainLine(
-                        card,
-                        "t.me",
-                        r.tme
-                );
+                    addProtocolLine(card, "UDP", r.udp);
+                    addProtocolLine(card, "TCP", r.tcp);
 
-                addDomainLine(
-                        card,
-                        "telegram.org",
-                        r.telegram
-                );
+                    addDivider(card);
 
-                addDivider(card);
+                    TextView telegramTitle = new TextView(this);
+                    telegramTitle.setText("بررسی دامنه‌های تلگرام");
+                    telegramTitle.setTextColor(YELLOW);
+                    telegramTitle.setTextSize(14);
+                    telegramTitle.setPadding(0, 8, 0, 8);
+                    card.addView(telegramTitle);
 
-                addInfoLine(
-                        card,
-                        getDomainSummary(r),
-                        getDomainSummaryColor(r)
-                );
+                    addDomainLine(card, "api.telegram.org", r.api);
+                    addDomainLine(card, "t.me", r.tme);
+                    addDomainLine(card, "telegram.org", r.telegram);
+
+                    addDivider(card);
+
+                    addInfoLine(
+                            card,
+                            getDomainSummary(r),
+                            getDomainSummaryColor(r)
+                    );
+
+                    if (r.isBothActive()) {
+                        addInfoLine(
+                                card,
+                                "میانگین پینگ UDP و TCP: "
+                                        + r.averagePing() + " ms",
+                                GREEN
+                        );
+                    }
+                }
             }
         }
     }
 
     private void addDivider(LinearLayout parent) {
 
-        TextView line = new TextView(this);
+        View line = new View(this);
         line.setBackgroundColor(0xFF444444);
-        line.setHeight(1);
 
         LinearLayout.LayoutParams params =
                 new LinearLayout.LayoutParams(
@@ -462,7 +467,6 @@ public class MainActivity extends Activity {
                 );
 
         params.setMargins(0, 8, 0, 8);
-
         parent.addView(line, params);
     }
 
@@ -486,16 +490,13 @@ public class MainActivity extends Activity {
             long ping) {
 
         if (ping >= 0) {
-
             addInfoLine(
                     parent,
                     protocol + ": پاسخ دریافت شد | زمان: "
                             + ping + " ms",
                     GREEN
             );
-
         } else {
-
             addInfoLine(
                     parent,
                     protocol + ": بدون پاسخ یا خطا",
@@ -513,17 +514,12 @@ public class MainActivity extends Activity {
         int color;
 
         if (result == 1) {
-
             message = domain + " : پاسخ دریافت شد";
             color = GREEN;
-
         } else if (result == 0) {
-
             message = domain + " : پاسخ مناسب دریافت نشد";
             color = RED;
-
         } else {
-
             message = domain + " : آزمایش نشده";
             color = GRAY;
         }
@@ -536,29 +532,18 @@ public class MainActivity extends Activity {
         int tested = 0;
         int successful = 0;
 
-        int[] values = {
-                r.api,
-                r.tme,
-                r.telegram
-        };
+        int[] values = {r.api, r.tme, r.telegram};
 
         for (int value : values) {
-
-            if (value != -1) {
-                tested++;
-            }
-
-            if (value == 1) {
-                successful++;
-            }
+            if (value != -1) tested++;
+            if (value == 1) successful++;
         }
 
         if (tested == 0) {
             return "نتیجه تست دامنه‌ها هنوز مشخص نیست";
         }
 
-        return "دامنه‌های پاسخ‌گو: "
-                + successful + " از " + tested;
+        return "دامنه‌های پاسخ‌گو: " + successful + " از " + tested;
     }
 
     private int getDomainSummaryColor(DnsResult r) {
@@ -572,13 +557,28 @@ public class MainActivity extends Activity {
         if (successful == 3) return GREEN;
         if (successful > 0) return YELLOW;
 
-        if (r.api == -1
-                && r.tme == -1
-                && r.telegram == -1) {
+        if (r.api == -1 && r.tme == -1 && r.telegram == -1) {
             return GRAY;
         }
 
         return RED;
+    }
+
+    // رتبه‌بندی:
+    // 0 = UDP و TCP هر دو موفق
+    // 1 = فقط یکی موفق
+    // 2 = هیچ‌کدام موفق نیست
+    // 3 = هنوز آزمایش نشده
+
+    private int getRank(DnsResult r) {
+
+        if (r == null) return 3;
+
+        if (r.isBothActive()) return 0;
+
+        if (r.isActive()) return 1;
+
+        return 2;
     }
 
     private void sortDnsList() {
@@ -597,22 +597,20 @@ public class MainActivity extends Activity {
 
             if (rankA == 0) {
                 return Long.compare(
-                        ra.bestPing(),
-                        rb.bestPing()
+                        ra.averagePing(),
+                        rb.averagePing()
+                );
+            }
+
+            if (rankA == 1) {
+                return Long.compare(
+                        ra.singlePing(),
+                        rb.singlePing()
                 );
             }
 
             return 0;
         });
-    }
-
-    private int getRank(DnsResult r) {
-
-        if (r == null) return 1;
-
-        if (r.isActive()) return 0;
-
-        return 2;
     }
 
     private void copyDns(String dns) {
@@ -648,6 +646,10 @@ public class MainActivity extends Activity {
 
                     dnsList.remove(dns);
                     results.remove(dns);
+
+                    if (dns.equals(expandedDns)) {
+                        expandedDns = null;
+                    }
 
                     saveDnsList();
                     saveResults();
@@ -688,7 +690,6 @@ public class MainActivity extends Activity {
                 .setPositiveButton("افزودن", (dialog, which) -> {
 
                     String raw = input.getText().toString();
-
                     String[] items = raw.split("[\\s,;]+");
 
                     int added = 0;
@@ -754,15 +755,9 @@ public class MainActivity extends Activity {
         String[] parts = ip.split("\\.");
 
         for (String part : parts) {
-
             try {
-
                 int value = Integer.parseInt(part);
-
-                if (value < 0 || value > 255) {
-                    return false;
-                }
-
+                if (value < 0 || value > 255) return false;
             } catch (NumberFormatException e) {
                 return false;
             }
@@ -776,13 +771,11 @@ public class MainActivity extends Activity {
         if (scanning) return;
 
         if (dnsList.isEmpty()) {
-
             Toast.makeText(
                     this,
                     "ابتدا DNS اضافه کن",
                     Toast.LENGTH_SHORT
             ).show();
-
             return;
         }
 
@@ -793,12 +786,12 @@ public class MainActivity extends Activity {
         stopButton.setEnabled(true);
 
         results.clear();
+        expandedDns = null;
         updateInterface();
 
         statusText.setText("اسکن شروع شد...");
 
-        ArrayList<String> targets =
-                new ArrayList<>(dnsList);
+        ArrayList<String> targets = new ArrayList<>(dnsList);
 
         executor.execute(() -> {
 
@@ -810,15 +803,11 @@ public class MainActivity extends Activity {
 
                 DnsResult r = new DnsResult();
 
-                // تست UDP و TCP
-
                 r.udp = testUdp(dns);
 
                 if (!stopRequested) {
                     r.tcp = testTcp(dns);
                 }
-
-                // تست دامنه‌های تلگرام
 
                 if (!stopRequested) {
                     r.api = testDomain(dns, TELEGRAM_DOMAINS[0]);
@@ -850,11 +839,9 @@ public class MainActivity extends Activity {
                 int current = completed;
 
                 runOnUiThread(() -> {
-
                     statusText.setText(
-                            "در حال اسکن: "
-                                    + current + " از "
-                                    + targets.size()
+                            "در حال اسکن: " + current
+                                    + " از " + targets.size()
                                     + " DNS"
                     );
                 });
@@ -880,19 +867,14 @@ public class MainActivity extends Activity {
     }
 
     private long testUdp(String dns) {
-
         return testUdpQuery(dns, "example.com");
     }
 
-    private long testUdpQuery(
-            String dns,
-            String domain) {
+    private long testUdpQuery(String dns, String domain) {
 
         try (DatagramSocket socket = new DatagramSocket()) {
 
-            InetAddress address =
-                    InetAddress.getByName(dns);
-
+            InetAddress address = InetAddress.getByName(dns);
             byte[] query = createDnsQuery(domain);
 
             socket.setSoTimeout(timeout);
@@ -917,8 +899,7 @@ public class MainActivity extends Activity {
 
             socket.receive(response);
 
-            long elapsed =
-                    System.currentTimeMillis() - start;
+            long elapsed = System.currentTimeMillis() - start;
 
             boolean valid = isValidDnsResponse(
                     response.getData(),
@@ -937,9 +918,7 @@ public class MainActivity extends Activity {
 
         try (Socket socket = new Socket()) {
 
-            InetAddress address =
-                    InetAddress.getByName(dns);
-
+            InetAddress address = InetAddress.getByName(dns);
             byte[] query = createDnsQuery("example.com");
 
             long start = System.currentTimeMillis();
@@ -952,14 +931,10 @@ public class MainActivity extends Activity {
             socket.setSoTimeout(timeout);
 
             DataOutputStream output =
-                    new DataOutputStream(
-                            socket.getOutputStream()
-                    );
+                    new DataOutputStream(socket.getOutputStream());
 
             DataInputStream input =
-                    new DataInputStream(
-                            socket.getInputStream()
-                    );
+                    new DataInputStream(socket.getInputStream());
 
             output.writeShort(query.length);
             output.write(query);
@@ -972,11 +947,9 @@ public class MainActivity extends Activity {
             }
 
             byte[] response = new byte[length];
-
             input.readFully(response);
 
-            long elapsed =
-                    System.currentTimeMillis() - start;
+            long elapsed = System.currentTimeMillis() - start;
 
             boolean valid = isValidDnsResponse(
                     response,
@@ -991,15 +964,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int testDomain(
-            String dns,
-            String domain) {
+    private int testDomain(String dns, String domain) {
 
         try (DatagramSocket socket = new DatagramSocket()) {
 
-            InetAddress address =
-                    InetAddress.getByName(dns);
-
+            InetAddress address = InetAddress.getByName(dns);
             byte[] query = createDnsQuery(domain);
 
             socket.setSoTimeout(timeout);
@@ -1025,22 +994,16 @@ public class MainActivity extends Activity {
             int length = response.getLength();
             byte[] data = response.getData();
 
-            if (!isValidDnsResponse(
-                    data,
-                    length,
-                    query
-            )) {
+            if (!isValidDnsResponse(data, length, query)) {
                 return 0;
             }
 
-            // RCODE باید صفر باشد
             int flags = data[3] & 0x0F;
 
             if (flags != 0) {
                 return 0;
             }
 
-            // تعداد پاسخ‌ها در DNS Answer Count
             int answerCount =
                     ((data[6] & 0xFF) << 8)
                             | (data[7] & 0xFF);
@@ -1065,13 +1028,8 @@ public class MainActivity extends Activity {
             int id = (int) (System.nanoTime() & 0xFFFF);
 
             output.writeShort(id);
-
-            // Standard DNS query
             output.writeShort(0x0100);
-
-            // One question
             output.writeShort(1);
-
             output.writeShort(0);
             output.writeShort(0);
             output.writeShort(0);
@@ -1087,13 +1045,8 @@ public class MainActivity extends Activity {
                 output.write(labelBytes);
             }
 
-            // End of domain
             output.writeByte(0);
-
-            // A record
             output.writeShort(1);
-
-            // Internet class
             output.writeShort(1);
 
             output.flush();
@@ -1114,7 +1067,6 @@ public class MainActivity extends Activity {
                 || query == null
                 || length < 12
                 || query.length < 2) {
-
             return false;
         }
 
@@ -1126,8 +1078,7 @@ public class MainActivity extends Activity {
                 ((query[0] & 0xFF) << 8)
                         | (query[1] & 0xFF);
 
-        boolean isResponse =
-                (response[2] & 0x80) != 0;
+        boolean isResponse = (response[2] & 0x80) != 0;
 
         return responseId == queryId && isResponse;
     }
